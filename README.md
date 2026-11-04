@@ -94,7 +94,7 @@ OMEN 功能键的按下信号在 EC/BIOS 固件层就被转成了 WMI 事件上�
 
 `eventData = 8613` / `eventId = 29` 是在 **HP Victus 16-r0xxx** 上实测确认的值，其它型号可能不同。如果 OMEN 键不生效，可以这样查：
 
-1. 用 [OmenXHub](https://github.com/98jan-ai/OmenXHub) 或任意 WMI 事件查看工具订阅 `root\wmi` 的 `hpqBEvnt`
+1. 用 [OmenXHub](https://github.com/MasonDye/OmenXHub) 或任意 WMI 事件查看工具订阅 `root\wmi` 的 `hpqBEvnt`
 2. 按一下 OMEN 键，看新出现的事件里 `eventId` / `eventData` 是多少
 3. 改 `OmenKey.cs` 顶部的 `OMEN_EVENT_ID` / `OMEN_EVENT_DATA` 常量后重新编译
 
