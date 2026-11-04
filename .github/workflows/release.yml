@@ -1,0 +1,125 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Compile and package
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("$env:GITHUB_REF" -like "refs/tags/v*") {
+            $version = "$env:GITHUB_REF" -replace "^refs/tags/v", ""
+          } else {
+            $version = "0.0.0-dev"
+          }
+          # 供 AssemblyVersion 使用的四段纯数字版本
+          $numeric = ($version -split '-')[0]
+          $parts = @($numeric -split '\.')
+          while ($parts.Count -lt 4) { $parts += '0' }
+          $assembly = ($parts[0..3] -join '.')
+          "version=$version"   >> $env:GITHUB_OUTPUT
+          "assembly=$assembly" >> $env:GITHUB_OUTPUT
+          Write-Host "version  = $version"
+          Write-Host "assembly = $assembly"
+
+      - name: Generate AssemblyInfo
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.assembly }}"
+          $info = "${{ steps.ver.outputs.version }}"
+          $content = @"
+          using System.Reflection;
+          [assembly: AssemblyTitle("OmenKey")]
+          [assembly: AssemblyDescription("HP Victus / OMEN 功能键映射工具")]
+          [assembly: AssemblyProduct("OmenKey")]
+          [assembly: AssemblyCompany("gdtools")]
+          [assembly: AssemblyCopyright("MIT License")]
+          [assembly: AssemblyVersion("$v")]
+          [assembly: AssemblyFileVersion("$v")]
+          [assembly: AssemblyInformationalVersion("$info")]
+          "@
+          # 去掉 here-string 的公共缩进
+          $lines = $content -split "`r?`n" | ForEach-Object { $_.TrimStart() }
+          Set-Content -Path AssemblyInfo.cs -Value $lines -Encoding UTF8
+          Get-Content AssemblyInfo.cs
+
+      - name: Compile with csc
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $csc /nologo /target:exe /optimize+ /codepage:65001 `
+                 /r:System.dll /r:System.Management.dll `
+                 /out:dist\OmenKey.exe `
+                 AssemblyInfo.cs OmenKey.cs
+          if ($LASTEXITCODE -ne 0) { throw "compile failed (exit $LASTEXITCODE)" }
+          Get-Item dist\OmenKey.exe | Select-Object Name, Length
+
+      - name: Package release zip
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item dist\OmenKey.exe pkg\
+          Copy-Item OmenKey.ini pkg\
+          Copy-Item README.md pkg\
+          Copy-Item LICENSE pkg\
+          Copy-Item build.bat pkg\
+          Copy-Item stop.bat pkg\
+          Copy-Item uninstall.bat pkg\
+          $zip = "OmenKey-v$version.zip"
+          Compress-Archive -Path pkg\* -DestinationPath $zip -Force
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmenKey-${{ steps.ver.outputs.version }}
+          path: OmenKey-v${{ steps.ver.outputs.version }}.zip
+          if-no-files-found: error
+
+      - name: Create / update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: OmenKey v${{ steps.ver.outputs.version }}
+          files: OmenKey-v${{ steps.ver.outputs.version }}.zip
+          generate_release_notes: true
+          body: |
+            ## OmenKey v${{ steps.ver.outputs.version }}
+
+            把 HP Victus / OMEN 笔记本上的 OMEN 功能键、计算器键、Insert、PrtSc 换成 Home / End / PageUp / PageDown。
+
+            ### 安装（一步）
+            1. 下载下方 `OmenKey-v${{ steps.ver.outputs.version }}.zip` 并解压
+            2. 双击 `OmenKey.exe`，UAC 弹窗请允许
+            3. 完成 —— 程序会自动安装到 `C:\Program Files\OmenKey`，并注册「登录时以最高权限启动」的计划任务，从下次开机起自动生效
+
+            ### 停止 / 卸载
+            - 停止：双击 `stop.bat`
+            - 取消开机自启：双击 `uninstall.bat`
+
+            ### 自定义
+            编辑 `C:\Program Files\OmenKey\OmenKey.ini`，改完重启程序生效；右边留空表示不替换该键。
+
+            详见 [README](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md)。

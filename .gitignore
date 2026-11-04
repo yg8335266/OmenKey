@@ -1,0 +1,19 @@
+# 构建产物
+*.exe
+*.pdb
+*.log
+dist/
+pkg/
+*.zip
+AssemblyInfo.cs
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+.idea/
+
+# 系统
+Thumbs.db
+desktop.ini
