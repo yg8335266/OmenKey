@@ -44,6 +44,10 @@ static class OmenKey
     const uint VK_CALC = 0xB7;      // 计算器键
     const uint VK_INSERT = 0x2D;
     const uint VK_PRTSC = 0x2C;
+    const uint VK_LWIN = 0x5B;
+    const uint VK_LSHIFT = 0xA0;
+    const uint VK_F23 = 0x86;
+    const uint LLKHF_INJECTED = 0x10;
 
     // OMEN 键的 BIOS 事件码(本机实测值;其它机型可能不同)
     const string OMEN_EVENT_DATA = "8613";
@@ -106,8 +110,11 @@ static class OmenKey
     static uint calcTarget = 0x23;      // End
     static uint insertTarget = 0x21;    // PageUp
     static uint prtscTarget = 0x22;     // PageDown
+    static uint copilotTarget = 0;      // 默认不替换,可在 ini 中配置如 RCtrl
 
     static DateTime lastOmenTrigger = DateTime.MinValue;
+    static bool lwinDown = false, lshiftDown = false;
+    static bool copilotHeld = false, swallowLShiftUp = false, swallowLWinUp = false;
 
     static readonly Dictionary<string, uint> VkByName = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase)
     {
@@ -116,12 +123,14 @@ static class OmenKey
         {"PRINTSCREEN",0x2C},{"PRTSC",0x2C},{"PAUSE",0x13},
         {"UP",0x26},{"DOWN",0x28},{"LEFT",0x25},{"RIGHT",0x27},{"APPS",0x5D},
         {"SPACE",0x20},{"ENTER",0x0D},{"TAB",0x09},{"BACKSPACE",0x08},
+        {"CTRL",0xA2},{"LCTRL",0xA2},{"RCTRL",0xA3},{"ALT",0xA4},{"LALT",0xA4},{"RALT",0xA5},
+        {"SHIFT",0xA0},{"LSHIFT",0xA0},{"RSHIFT",0xA1},
         {"F1",0x70},{"F2",0x71},{"F3",0x72},{"F4",0x73},{"F5",0x74},{"F6",0x75},{"F7",0x76},{"F8",0x77},
         {"F9",0x78},{"F10",0x79},{"F11",0x7A},{"F12",0x7B},{"F13",0x7C},{"F14",0x7D},{"F15",0x7E},
         {"F16",0x7F},{"F17",0x80},{"F18",0x81},{"F19",0x82},{"F20",0x83},{"F21",0x84},{"F22",0x85},{"F23",0x86},{"F24",0x87},
     };
     static readonly HashSet<uint> ExtendedKeys = new HashSet<uint>
-    { 0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2D,0x2E,0x5B,0x5C,0x5D };
+    { 0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2D,0x2E,0x5B,0x5C,0x5D,0xA3,0xA5 };
 
     // ---------- 入口 ----------
     static int Main(string[] args)
@@ -349,14 +358,71 @@ static class OmenKey
         catch { return null; }
     }
 
-    // ---------- 键盘钩子: 计算器键 / Insert / PrtSc ----------
+    // ---------- 键盘钩子: 计算器键 / Insert / PrtSc / Copilot ----------
     static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode >= 0)
         {
             KBDLLHOOKSTRUCT k = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+            if ((k.flags & LLKHF_INJECTED) != 0)
+                return CallNextHookEx(hookId, nCode, wParam, lParam);
+
             int wm = wParam.ToInt32();
             bool down = (wm == WM_KEYDOWN || wm == WM_SYSKEYDOWN);
+
+            if (copilotTarget != 0)
+            {
+                if (k.vkCode == VK_LWIN)
+                {
+                    if (down)
+                    {
+                        lwinDown = true;
+                        if (copilotHeld) return (IntPtr)1;
+                    }
+                    else
+                    {
+                        lwinDown = false;
+                        if (swallowLWinUp) { swallowLWinUp = false; return (IntPtr)1; }
+                    }
+                }
+                else if (k.vkCode == VK_LSHIFT)
+                {
+                    if (down)
+                    {
+                        lshiftDown = true;
+                        if (copilotHeld) return (IntPtr)1;
+                    }
+                    else
+                    {
+                        lshiftDown = false;
+                        if (swallowLShiftUp) { swallowLShiftUp = false; return (IntPtr)1; }
+                    }
+                }
+                else if (k.vkCode == VK_F23)
+                {
+                    if (down && (copilotHeld || (lwinDown && lshiftDown)))
+                    {
+                        if (!copilotHeld)
+                        {
+                            copilotHeld = true;
+                            swallowLWinUp = true;
+                            swallowLShiftUp = true;
+                            // 先发掩码键 0xE8 防止释放 LWin 时弹出开始菜单,再释放 LWin/LShift 并按下目标键
+                            SendKey(0xE8);
+                            SendKeyState(VK_LWIN, false);
+                            SendKeyState(VK_LSHIFT, false);
+                            SendKeyState(copilotTarget, true);
+                        }
+                        return (IntPtr)1;
+                    }
+                    else if (!down && copilotHeld)
+                    {
+                        copilotHeld = false;
+                        SendKeyState(copilotTarget, false);
+                        return (IntPtr)1;
+                    }
+                }
+            }
 
             uint target = 0;
             if (k.vkCode == VK_CALC) target = calcTarget;
@@ -424,6 +490,20 @@ static class OmenKey
         }
     }
 
+    static void SendKeyState(uint vk, bool down)
+    {
+        uint flags = (ExtendedKeys.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0) | (down ? 0 : KEYEVENTF_KEYUP);
+        ushort scan = (ushort)MapVirtualKey(vk, 0);
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].u.ki.wVk = (ushort)vk;
+        inputs[0].u.ki.wScan = scan;
+        inputs[0].u.ki.dwFlags = flags;
+
+        if (SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT))) != 1)
+            keybd_event((byte)vk, (byte)scan, flags, UIntPtr.Zero);
+    }
+
     // ---------- 配置 ----------
     static void LoadConfig()
     {
@@ -448,6 +528,7 @@ static class OmenKey
                 else if (key.Equals("Calc", StringComparison.OrdinalIgnoreCase)) calcTarget = vk;
                 else if (key.Equals("Insert", StringComparison.OrdinalIgnoreCase)) insertTarget = vk;
                 else if (key.Equals("PrtSc", StringComparison.OrdinalIgnoreCase)) prtscTarget = vk;
+                else if (key.Equals("Copilot", StringComparison.OrdinalIgnoreCase)) copilotTarget = vk;
             }
         }
         catch { }   // 配置读不出来就按默认跑

@@ -1,19 +1,22 @@
 # OmenKey
 
-把 HP 光影精灵 / 暗影精灵（Victus / OMEN 系列）笔记本上那几个「用不上的功能键」换成 **Home / End / PageUp / PageDown** 的小工具。
+> 基于 [gdtools/OmenKey](https://github.com/gdtools/OmenKey) 修改，新增 **Copilot 键**（`LWin + LShift + F23`）映射支持，并支持映射为 `RCtrl` 等可长按的修饰键。
+
+把 HP 光影精灵 / 暗影精灵（Victus / OMEN 系列）笔记本上那几个「用不上的功能键」替换成常用键位的小工具。
 
 单文件 C# 程序，无第三方依赖，只用系统自带的 .NET Framework。**运行一次就自动安装并注册开机自启**，之后完全无感。
 
-## 默认映射
+## 当前配置（本分支默认）
 
 | 物理键 | 默认替换为 | 识别方式 |
 |---|---|---|
-| OMEN 功能键 | **Home** | BIOS WMI 事件 `hpqBEvnt`（`eventData=8613`, `eventId=29`） |
-| 计算器键 | **End** | 低级键盘钩子（`VK_LAUNCH_APP2` = `0xB7`） |
-| Insert 键 | **PageUp** | 低级键盘钩子（`VK_INSERT` = `0x2D`） |
-| PrtSc 键 | **PageDown** | 低级键盘钩子（`VK_SNAPSHOT` = `0x2C`） |
+| 计算器键 | **PageUp** | 低级键盘钩子（`VK_LAUNCH_APP2` = `0xB7`） |
+| Insert 键 | **PageDown** | 低级键盘钩子（`VK_INSERT` = `0x2D`） |
+| Copilot 键 | **RCtrl（右 Ctrl）** | 低级键盘钩子（拦截 `LWin + LShift + F23`） |
+| OMEN 功能键 | 不替换（留空） | BIOS WMI 事件 `hpqBEvnt`（`eventData=8613`, `eventId=29`） |
+| PrtSc 键 | 不替换（留空） | 低级键盘钩子（`VK_SNAPSHOT` = `0x2C`） |
 
-按下 OMEN 键时，程序会顺手把被系统弹出的 **OMEN Gaming Hub** 关掉，避免每次都弹一个商店窗口。
+> 如需启用 OMEN 键映射，在 `OmenKey.ini` 中填上目标键（如 `Omen = Home`）即可；按下 OMEN 键时，程序会顺手把弹出的 **OMEN Gaming Hub** 关掉。
 
 ## 安装（就一步）
 
@@ -55,18 +58,17 @@ OmenKey.exe uninstall  取消开机自启
 
 ```ini
 # 物理键 = 目标键；右边留空表示「不替换」，该键保持原功能
-Omen   = Home
-Calc   = End
-Insert = PageUp
-PrtSc  = PageDown
+Omen    =
+Calc    = PageUp
+Insert  = PageDown
+PrtSc   =
+Copilot = RCtrl
 ```
 
 - 右边留空（或写 `none` / `off` / `0`）→ 不替换，按键原样放行
-- **配置文件不存在也能运行**，直接用上面这套默认值
-- 键名不区分大小写，可用：`Home` `End` `PageUp(PgUp)` `PageDown(PgDn)` `Insert(Ins)` `Delete(Del)` `PrintScreen(PrtSc)` `Esc` `Up` `Down` `Left` `Right` `Space` `Enter` `Tab` `Backspace` `Apps` `F1~F24`
+- **配置文件不存在也能运行**，除 `Copilot` 默认不替换外，其余 4 个键使用内置默认映射（建议保留 `OmenKey.ini`）
+- 键名不区分大小写，可用：`Home` `End` `PageUp(PgUp)` `PageDown(PgDn)` `Insert(Ins)` `Delete(Del)` `PrintScreen(PrtSc)` `Esc` `Up` `Down` `Left` `Right` `Space` `Enter` `Tab` `Backspace` `Apps` `F1~F24` `Ctrl(LCtrl)` `RCtrl` `Alt(LAlt)` `RAlt` `Shift(LShift)` `RShift`
 - 键名写错时保持默认值，不会把映射改坏
-
-> 注意：默认配置下 **PrtSc 会失去截图功能**。需要保留就写成 `PrtSc =`（留空）。
 
 ## 原理
 
@@ -82,9 +84,10 @@ OMEN 功能键的按下信号在 EC/BIOS 固件层就被转成了 WMI 事件上�
 - 一次按下会连发多条事件（不同 `eventType`）→ 用 300ms 去重
 - `INPUT` 结构体的联合体必须包含最大的成员 `MOUSEINPUT`，否则 x64 下会算成 32 字节（正确是 40），`SendInput` 会因 `cbSize` 非法直接返回 0、静默什么都不发
 
-### 其余按键
+### 其余按键与 Copilot 键
 
-计算器键、Insert、PrtSc 都发标准键码，用 `WH_KEYBOARD_LL` 低级键盘钩子拦截，按下时改发目标键，并把 keydown/keyup 一起吞掉。
+- 计算器键、Insert、PrtSc 都发标准键码，用 `WH_KEYBOARD_LL` 低级键盘钩子拦截，按下时改发目标键，并把 keydown/keyup 一起吞掉。
+- **Copilot 键**：按下时硬件会连续发送 `LWin + LShift + F23`（`0x86`），且按住期间会保持按下状态。钩子检测到该组合后，先发送掩码键 `0xE8` 防止释放 `LWin` 时弹出开始菜单、释放虚拟 `LWin` / `LShift` 状态，再按住目标键（如 `RCtrl`），直到松开 `F23` 时再释放目标键，从而支持 `Copilot + C/V` 等修饰键组合。
 
 ### 开机自启为什么用计划任务
 
